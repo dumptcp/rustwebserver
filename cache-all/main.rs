@@ -3,9 +3,10 @@
 // This block is the only difference between the eight versions of this server; the same
 // folder of dumptcp/rawrustwebserver and dumptcp/golangwebserver uses the same settings.
 
-/// Keep a Brotli copy (strongest level) of every text file and send it to requests that
-/// accept Brotli. Cloudflare always asks for Brotli and decompresses it for visitors
-/// that cannot read it.
+/// Keep a Brotli copy (strongest level) and a gzip copy of every text file.
+/// A request that accepts both gets Brotli. Gzip is the next choice, then the
+/// original file. Cloudflare asks for both and decompresses for visitors that
+/// cannot read them.
 const COMPRESSION: bool = true;
 /// Send an ETag with every file and answer 304 Not Modified while it still matches.
 const ETAGS: bool = true;
@@ -68,19 +69,24 @@ use actix_web::{
 };
 use arc_swap::ArcSwap;
 use bytes::Bytes;
+use flate2::{Compression, GzBuilder};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
 const BROTLI_FAST: u32 = 6;
 const BROTLI_BEST: u32 = 11;
+/// Gzip level used while loading. Level 9 is the strongest flate2 offers.
+const GZIP_LEVEL: u32 = 9;
 
 const BROTLI_MIN_WINDOW: u32 = 16;
 const BROTLI_MAX_WINDOW: u32 = 22;
 
 const RETURN_MEMORY_EVERY: usize = 16 * 1024 * 1024;
 
-const ACCEPT_BR: usize = 1;
+const ACCEPT_IDENTITY: usize = 0;
+const ACCEPT_GZIP: usize = 1;
+const ACCEPT_BR: usize = 2;
 
 /// Idle keep-alive, in seconds. A longer idle timeout lets a flood pin
 /// accepted sockets until they close together. 120 s is the default.
@@ -169,14 +175,14 @@ struct Variant {
     enc: Option<&'static str>,
 }
 
-/// [original, Brotli]: Cloudflare always asks for `br, gzip` and decompresses Brotli
-/// itself for clients without it, so no gzip copy is kept.
-type PickTable = [Variant; 2];
+/// [original, gzip, Brotli]. A request that names more than one gets Brotli,
+/// then gzip, then the original bytes.
+type PickTable = [Variant; 3];
 
 /// In-memory bodies use `Bytes` (shared, not leaked). A file is served from
 /// disk when it is larger than `MAX_IN_MEMORY` or keeping it (and its Brotli
-/// copy) would pass `CACHE_MEMORY`. Disk files keep only path, size and ETag
-/// here and are streamed without precompression.
+/// and gzip copies) would pass `CACHE_MEMORY`. Disk files keep only path, size
+/// and ETag here and are streamed without precompression.
 struct File {
     ctype: HeaderValue,
     cc: HeaderValue,
@@ -192,6 +198,7 @@ enum FileSource {
     Memory {
         body: Vec<u8>,
         br: Option<Bytes>,
+        gz: Option<Bytes>,
     },
     Disk {
         path: PathBuf,
@@ -574,7 +581,8 @@ async fn serve(req: HttpRequest) -> HttpResponse {
     }
 
     // Shared with the cached file (Bytes refcount), not a copy of the bytes.
-    let Variant { mut body, enc } = f.pick.load()[accept_mask(&req)].clone();
+    let table = f.pick.load();
+    let Variant { mut body, enc } = negotiated(&table, &req);
 
     let range = req
         .headers()
@@ -721,50 +729,85 @@ async fn open_range(
     Ok(SizedStream::new(len, ReaderStream::new(file.take(len))))
 }
 
-fn accept_mask(req: &HttpRequest) -> usize {
+struct EncodingPrefs {
+    br: bool,
+    gzip: bool,
+}
+
+fn negotiated(table: &PickTable, req: &HttpRequest) -> Variant {
     if !COMPRESSION {
-        return 0;
+        return table[ACCEPT_IDENTITY].clone();
     }
+    pick_variant(table, accept_encoding(req)).clone()
+}
+
+fn accept_encoding(req: &HttpRequest) -> EncodingPrefs {
     let ae = req
         .headers()
         .get(ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    // What Cloudflare sends on every request; skip parsing it.
+    // What Cloudflare sends on every request; skip parsing it. Both are
+    // accepted, and Brotli wins.
     if ae == "gzip, br" || ae == "br, gzip" {
-        return ACCEPT_BR;
+        return EncodingPrefs {
+            br: true,
+            gzip: true,
+        };
     }
-    accept_mask_of(ae)
+    parse_accept_encoding(ae)
 }
 
-/// Whether the request accepts Brotli, per RFC 9110 §12.5.3: codings are
-/// case-insensitive, `;q=0` refuses one, and `*` stands for every coding not named.
-fn accept_mask_of(ae: &str) -> usize {
-    let (mut br, mut any) = (None, None);
+/// Which codings the request accepts, per RFC 9110 §12.5.3. Codings are
+/// case-insensitive, `;q=0` refuses one, and `*` stands for every coding not
+/// named. `x-gzip` is the old name for gzip. Brotli wins over gzip. Any other
+/// request is answered with the original bytes.
+fn parse_accept_encoding(ae: &str) -> EncodingPrefs {
+    let mut br = None;
+    let mut gzip = None;
+    let mut star = None;
     for item in ae.split(',') {
         let mut parts = item.split(';');
         let coding = parts.next().unwrap_or("").trim();
-        let refused = parts.any(|p| {
-            let p = p.trim();
-            // get() rather than [..2]: a non-ASCII byte must not panic (panic = abort)
-            p.get(..2).is_some_and(|k| k.eq_ignore_ascii_case("q="))
-                && p.get(2..)
-                    .and_then(|v| v.trim().parse::<f32>().ok())
-                    .is_some_and(|q| q <= 0.0)
-        });
+        if coding.is_empty() {
+            continue;
+        }
+        let accepted = !parts.any(|p| q_is_zero(p.trim()));
         let slot = if coding.eq_ignore_ascii_case("br") {
             &mut br
+        } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
+            &mut gzip
         } else if coding == "*" {
-            &mut any
+            &mut star
         } else {
             continue;
         };
-        *slot = Some(!refused);
+        *slot = Some(accepted);
     }
-    if br.or(any).unwrap_or(false) {
-        ACCEPT_BR
+    let star_ok = star.unwrap_or(false);
+    EncodingPrefs {
+        br: br.unwrap_or(star_ok),
+        gzip: gzip.unwrap_or(star_ok),
+    }
+}
+
+/// `true` when this parameter is `q=0` (any q <= 0). A missing or broken q is not a refusal.
+fn q_is_zero(p: &str) -> bool {
+    // get() rather than [..2]: a non-ASCII byte must not panic (panic = abort)
+    p.get(..2).is_some_and(|k| k.eq_ignore_ascii_case("q="))
+        && p.get(2..)
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .is_some_and(|q| q <= 0.0)
+}
+
+/// Brotli, then gzip, then the original bytes. A missing compressed copy is skipped.
+fn pick_variant(table: &PickTable, prefs: EncodingPrefs) -> &Variant {
+    if prefs.br && table[ACCEPT_BR].enc.is_some() {
+        &table[ACCEPT_BR]
+    } else if prefs.gzip && table[ACCEPT_GZIP].enc.is_some() {
+        &table[ACCEPT_GZIP]
     } else {
-        0
+        &table[ACCEPT_IDENTITY]
     }
 }
 
@@ -840,7 +883,8 @@ async fn not_found(files: &Files, req: &HttpRequest) -> HttpResponse {
     if f.disk_path.is_some() {
         return disk_not_found(f, req).await;
     }
-    let Variant { body, enc } = f.pick.load()[accept_mask(req)].clone();
+    let table = f.pick.load();
+    let Variant { body, enc } = negotiated(&table, req);
     let mut res = response(StatusCode::NOT_FOUND, body);
     let h = res.headers_mut();
     h.insert(CACHE_CONTROL, HeaderValue::from_static(ERROR_CACHE_CONTROL));
@@ -1076,7 +1120,7 @@ fn load(root: &Path, max_in_memory: usize, cache_budget: u64) -> Files {
             .collect::<Vec<_>>()
             .join("/");
         let len = meta.len();
-        // A file that cannot fit, even before its Brotli copy, is not read in.
+        // A file that cannot fit, even before its compressed copies, is not read in.
         let source =
             if len > max_in_memory as u64 || cached_bytes.saturating_add(len) > cache_budget {
                 let Ok((hash, size)) = hash_file(path) else {
@@ -1093,8 +1137,10 @@ fn load(root: &Path, max_in_memory: usize, cache_budget: u64) -> Files {
                 };
                 let ctype = content_type(&rel);
                 let br = brotli_for(&ctype, &body);
+                let gz = gzip_for(&ctype, &body);
                 let cost = (body.len() as u64)
-                    .saturating_add(br.as_ref().map(|c| c.len() as u64).unwrap_or(0));
+                    .saturating_add(br.as_ref().map(|c| c.len() as u64).unwrap_or(0))
+                    .saturating_add(gz.as_ref().map(|c| c.len() as u64).unwrap_or(0));
                 if cached_bytes.saturating_add(cost) > cache_budget {
                     let hash = fnv1a(&body);
                     let size = body.len();
@@ -1105,7 +1151,7 @@ fn load(root: &Path, max_in_memory: usize, cache_budget: u64) -> Files {
                     }
                 } else {
                     cached_bytes = cached_bytes.saturating_add(cost);
-                    FileSource::Memory { body, br }
+                    FileSource::Memory { body, br, gz }
                 }
             };
         add(&mut files, rel, source);
@@ -1140,6 +1186,9 @@ fn cache_totals(files: &Files) -> (usize, usize, u64, usize, u64) {
             if table[ACCEPT_BR].enc.is_some() {
                 cached_bytes = cached_bytes.saturating_add(table[ACCEPT_BR].body.len() as u64);
             }
+            if table[ACCEPT_GZIP].enc.is_some() {
+                cached_bytes = cached_bytes.saturating_add(table[ACCEPT_GZIP].body.len() as u64);
+            }
         }
     }
     (
@@ -1159,16 +1208,16 @@ fn add(files: &mut Files, rel: String, source: FileSource) {
     } else {
         base.to_owned()
     };
-    let (body, disk_path, size, etag_hash, br) = match source {
-        FileSource::Memory { body, br } => {
+    let (body, disk_path, size, etag_hash, br, gz) = match source {
+        FileSource::Memory { body, br, gz } => {
             let hash = fnv1a(&body);
             let size = body.len();
-            (Bytes::from(body), None, size, hash, br)
+            (Bytes::from(body), None, size, hash, br, gz)
         }
-        FileSource::Disk { path, size, hash } => (Bytes::new(), Some(path), size, hash, None),
+        FileSource::Disk { path, size, hash } => (Bytes::new(), Some(path), size, hash, None, None),
     };
     let etag = format!("\"{:016x}\"", etag_hash);
-    let ranges = br.is_none();
+    let ranges = br.is_none() && gz.is_none();
 
     files.insert(
         rel,
@@ -1176,7 +1225,7 @@ fn add(files: &mut Files, rel: String, source: FileSource) {
             ctype: static_value(ctype, "application/octet-stream"),
             cc: static_value(cc, ASSET_CACHE_CONTROL),
             etag: static_value(etag, "\"0\""),
-            pick: ArcSwap::from_pointee(pick_table(&body, br)),
+            pick: ArcSwap::from_pointee(pick_table(&body, gz, br)),
             ranges,
             body,
             disk_path,
@@ -1192,6 +1241,25 @@ fn brotli_for(ctype: &str, body: &[u8]) -> Option<Bytes> {
     } else {
         None
     }
+}
+
+/// Gzip of `body` when this version compresses that type and the copy is smaller.
+fn gzip_for(ctype: &str, body: &[u8]) -> Option<Bytes> {
+    if COMPRESSION && compressible(ctype) {
+        smaller(gzip_of(body), body.len())
+    } else {
+        None
+    }
+}
+
+/// Gzip with a zero mtime, so the same file always produces the same bytes.
+fn gzip_of(b: &[u8]) -> Option<Vec<u8>> {
+    let mut enc = GzBuilder::new().write(
+        Vec::with_capacity(b.len() / 2),
+        Compression::new(GZIP_LEVEL),
+    );
+    enc.write_all(b).ok()?;
+    enc.finish().ok()
 }
 
 /// Build a header value without leaking it for the process lifetime.
@@ -1221,7 +1289,8 @@ fn recompress(files: &Files) {
                         .filter(|c| !c.is_empty() && c.len() < current.body.len())
                         .map(Bytes::from)
                         .or_else(|| current.enc.map(|_| current.body.clone()));
-                    f.pick.store(Arc::new(pick_table(&f.body, br)));
+                    let gz = old[ACCEPT_GZIP].enc.map(|_| old[ACCEPT_GZIP].body.clone());
+                    f.pick.store(Arc::new(pick_table(&f.body, gz, br)));
 
                     replaced += compressed_bytes(&old);
                     drop(old);
@@ -1248,15 +1317,27 @@ fn smaller(compressed: Option<Vec<u8>>, than: usize) -> Option<Bytes> {
 }
 
 fn compressed_bytes(table: &PickTable) -> usize {
-    table[ACCEPT_BR]
-        .enc
-        .map_or(0, |_| table[ACCEPT_BR].body.len())
+    let mut n = 0;
+    if table[ACCEPT_BR].enc.is_some() {
+        n += table[ACCEPT_BR].body.len();
+    }
+    if table[ACCEPT_GZIP].enc.is_some() {
+        n += table[ACCEPT_GZIP].body.len();
+    }
+    n
 }
 
-fn pick_table(body: &Bytes, br: Option<Bytes>) -> PickTable {
+fn pick_table(body: &Bytes, gz: Option<Bytes>, br: Option<Bytes>) -> PickTable {
     let original = Variant {
         body: body.clone(),
         enc: None,
+    };
+    let gzip = match gz {
+        Some(c) if c.len() < body.len() => Variant {
+            body: c,
+            enc: Some("gzip"),
+        },
+        _ => original.clone(),
     };
     let brotli = match br {
         Some(c) if c.len() < body.len() => Variant {
@@ -1265,7 +1346,7 @@ fn pick_table(body: &Bytes, br: Option<Bytes>) -> PickTable {
         },
         _ => original.clone(),
     };
-    [original, brotli]
+    [original, gzip, brotli]
 }
 
 fn content_type(rel: &str) -> String {
@@ -1744,4 +1825,77 @@ fn read_memory_max(path: impl AsRef<Path>) -> Option<u64> {
         return None;
     }
     text.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encoding(gz: bool, br: bool, ae: &str) -> Option<&'static str> {
+        let table = pick_table(
+            &Bytes::from_static(b"hello hello hello"),
+            gz.then(|| Bytes::from_static(b"gz")),
+            br.then(|| Bytes::from_static(b"br")),
+        );
+        pick_variant(&table, parse_accept_encoding(ae)).enc
+    }
+
+    #[test]
+    fn brotli_beats_gzip_when_both_are_accepted() {
+        assert_eq!(encoding(true, true, "gzip, br"), Some("br"));
+    }
+
+    #[test]
+    fn brotli_wins_when_its_q_is_lower_than_gzip() {
+        assert_eq!(encoding(true, true, "br;q=0.5, gzip;q=1"), Some("br"));
+    }
+
+    #[test]
+    fn gzip_when_brotli_is_refused() {
+        assert_eq!(encoding(true, true, "gzip, br;q=0"), Some("gzip"));
+    }
+
+    #[test]
+    fn gzip_when_the_client_accepts_only_gzip() {
+        assert_eq!(encoding(true, true, "gzip"), Some("gzip"));
+    }
+
+    #[test]
+    fn x_gzip_is_gzip() {
+        assert_eq!(encoding(true, true, "x-gzip"), Some("gzip"));
+    }
+
+    #[test]
+    fn identity_when_compressed_copies_are_missing() {
+        let table = pick_table(&Bytes::from_static(b"hello hello hello"), None, None);
+        let chosen = pick_variant(&table, parse_accept_encoding("gzip, br"));
+        assert_eq!(chosen.enc, None);
+        assert_eq!(&chosen.body[..], b"hello hello hello");
+    }
+
+    #[test]
+    fn identity_when_the_client_asks_for_it() {
+        assert_eq!(encoding(true, true, "identity"), None);
+    }
+
+    #[test]
+    fn missing_brotli_falls_back_to_gzip() {
+        assert_eq!(encoding(true, false, "br, gzip"), Some("gzip"));
+    }
+
+    #[test]
+    fn refused_star_sends_the_original_bytes() {
+        assert_eq!(encoding(true, true, "*;q=0"), None);
+    }
+
+    #[test]
+    fn gzip_header_has_a_zero_mtime() {
+        let gz = gzip_of(&[b'a'; 64]).expect("gzip");
+        assert_eq!(&gz[..3], &[0x1f, 0x8b, 0x08]);
+        assert_eq!(&gz[4..8], &[0, 0, 0, 0]);
+        let mut dec = flate2::read::GzDecoder::new(&gz[..]);
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut dec, &mut out).expect("gunzip");
+        assert_eq!(out, vec![b'a'; 64]);
+    }
 }
