@@ -1,27 +1,11 @@
-// ================================================================ settings
-// Version: no-cache (nothing cached, no compression).
-// This block is the only difference between the eight versions of this server; the same
-// folder of dumptcp/rawrustwebserver and dumptcp/golangwebserver uses the same settings.
-
-/// Keep a Brotli copy (strongest level) and a gzip copy of every text file.
-/// A request that accepts both gets Brotli. Gzip is the next choice, then the
-/// original file. Cloudflare asks for both and decompresses for visitors that
-/// cannot read them.
 const COMPRESSION: bool = false;
-/// Send an ETag with every file and answer 304 Not Modified while it still matches.
 const ETAGS: bool = false;
-/// Cache-Control for .html / .htm files, and for every other file.
 const HTML_CACHE_CONTROL: &str = "no-store, no-cache, must-revalidate, max-age=0";
 const ASSET_CACHE_CONTROL: &str = "no-store, no-cache, must-revalidate, max-age=0";
-/// Add `no-transform` only to file types that are already compressed (images, fonts,
-/// video, ...), so Cloudflare can still compress text files itself.
 const NO_TRANSFORM_ONLY_FOR_PRECOMPRESSED_TYPES: bool = true;
-/// Cache-Control for redirects, and for 404 / 405 / 416 responses.
 const REDIRECT_CACHE_CONTROL: &str = "no-store, no-cache, must-revalidate, max-age=0";
 const ERROR_CACHE_CONTROL: &str = "no-store, no-cache, must-revalidate, max-age=0";
 
-/// Which Cache-Control string a file gets. This is part of the settings block:
-/// the other seven folders differ only here and in the constants above.
 fn cache_control_for(rel: &str) -> &'static str {
     let lower = rel.to_ascii_lowercase();
     if lower.ends_with(".html") || lower.ends_with(".htm") {
@@ -31,7 +15,6 @@ fn cache_control_for(rel: &str) -> &'static str {
     }
 }
 
-// ================================================================ server
 use std::{
     collections::HashMap,
     convert::Infallible,
@@ -75,7 +58,6 @@ use tokio_util::io::ReaderStream;
 
 const BROTLI_FAST: u32 = 6;
 const BROTLI_BEST: u32 = 11;
-/// Gzip level used while loading. Level 9 is the strongest flate2 offers.
 const GZIP_LEVEL: u32 = 9;
 
 const BROTLI_MIN_WINDOW: u32 = 16;
@@ -87,47 +69,18 @@ const ACCEPT_IDENTITY: usize = 0;
 const ACCEPT_GZIP: usize = 1;
 const ACCEPT_BR: usize = 2;
 
-/// Idle keep-alive, in seconds. A longer idle timeout lets a flood pin
-/// accepted sockets until they close together. 120 s is the default.
-/// `KEEP_ALIVE` overrides it and is at least 1.
 const DEFAULT_KEEP_ALIVE_SECS: u64 = 120;
-/// A request head that is still unfinished after this is closed (408).
 const REQUEST_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
-/// After the server starts closing a connection, drop it if the client lingers.
 const CLIENT_DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Sent bytes that stay unacknowledged this long abort the connection.
 const STALLED_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Actix HTTP/1 closes an unfinished request head at 128 KiB
-/// (`actix_http::h1::decoder::MAX_BUFFER_SIZE`). `HttpServer` cannot lower it:
-/// `h1_write_buffer_size` sizes the response buffer, and payload limits apply
-/// to the body. The cap stays 128 KiB. The head budget (usable memory / 16, or
-/// `HEAD_MEMORY`) is still computed and printed, matching the no-framework
-/// server. That budget would want `budget / max connections` (never above
-/// 128 KiB) on a small machine; Actix has nowhere to put that number.
 const ACTIX_HEADER_LIMIT: usize = 128 * 1024;
-/// Unsent bytes one socket may queue. Without this, a stalled reader pins the
-/// kernel's default TCP send buffer, about 184 KiB.
 const NOTSENT_LOWAT: u32 = 16 * 1024;
-/// Give freed heap back once open connections fall this far under the recent
-/// peak. The check runs every `TRIM_EVERY`.
 const TRIM_AFTER_DROP: usize = 512;
 const TRIM_EVERY: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_IN_MEMORY: usize = 2 * 1024 * 1024;
-/// Accept-queue length passed to `listen`. Actix's default is 2048, and a
-/// 65,535 queue still filled up on a live flood (millions of ListenOverflows)
-/// when the accept loop paused. `i32::MAX` is the largest backlog `listen`
-/// takes; the kernel clamps it to somaxconn. Startup prints that clamped
-/// value (`effective_backlog`), not `i32::MAX`.
 const LISTEN_BACKLOG: i32 = i32::MAX;
-/// Per-worker ceiling for `max_connections` and `max_connection_rate`.
-/// Actix stops calling accept when a worker reaches `max_connections`.
-/// `usize::MAX / 2` stays below the wrap in Actix's counter (`limit + 1`).
-/// There is no process-wide cap unless `MAX_CONNECTIONS` is a positive
-/// number; then the handler answers 503 and the accept loop keeps running.
 const ACTIX_ACCEPT_LIMIT: usize = usize::MAX / 2;
-/// Per-connection HTTP/1 write buffer. Small so a slow reader cannot pin a large one.
 const H1_WRITE_BUFFER: usize = 8 * 1024;
-/// Blocking-pool threads per worker. Disk reads use these; each one has a stack.
 const BLOCKING_THREADS_PER_WORKER: usize = 32;
 const BODY_PIECE: usize = 64 * 1024;
 
@@ -174,14 +127,8 @@ struct Variant {
     enc: Option<&'static str>,
 }
 
-/// [original, gzip, Brotli]. A request that names more than one gets Brotli,
-/// then gzip, then the original bytes.
 type PickTable = [Variant; 3];
 
-/// In-memory bodies use `Bytes` (shared, not leaked). A file is served from
-/// disk when it is larger than `MAX_IN_MEMORY` or keeping it (and its Brotli
-/// and gzip copies) would pass `CACHE_MEMORY`. Disk files keep only path, size
-/// and ETag here and are streamed without precompression.
 struct File {
     ctype: HeaderValue,
     cc: HeaderValue,
@@ -206,9 +153,6 @@ enum FileSource {
     },
 }
 
-/// FxHash: a few multiplies per lookup instead of SipHash's rounds. Every key is a
-/// path from `www`, chosen by the site owner, so there is no hash flooding to defend
-/// against; requests only look keys up.
 #[derive(Default)]
 struct FxHasher(u64);
 
@@ -221,6 +165,7 @@ impl FxHasher {
 
 impl Hasher for FxHasher {
     #[inline]
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     fn write(&mut self, bytes: &[u8]) {
         let mut chunks = bytes.chunks_exact(8);
         for c in &mut chunks {
@@ -243,14 +188,8 @@ impl Hasher for FxHasher {
     }
 }
 
-/// Keyed by path inside `www`. Every folder with an index.html is also listed under
-/// its own path ("" for the top, "docs/" for docs/index.html), sharing the same File,
-/// so `/` and `/docs/` are found without building a key per request.
 type Files = HashMap<String, Arc<File>, BuildHasherDefault<FxHasher>>;
 
-/// The site, loaded once before the server starts. A plain static rather than
-/// `web::Data`, whose extractor clones an `Arc` on every request: one counter that
-/// every CPU core would update.
 static FILES: OnceLock<Files> = OnceLock::new();
 
 fn files() -> &'static Files {
@@ -259,19 +198,10 @@ fn files() -> &'static Files {
         .expect("files are loaded before the server starts")
 }
 
-/// Whether `key` is a folder entry added by `load` rather than a file of its own.
 fn is_folder_key(key: &str) -> bool {
     key.is_empty() || key.ends_with('/')
 }
 
-/// Connections doing real work. When `MAX_CONNECTIONS` is a positive cap and
-/// this count is already there, the connection is not counted: it is answered
-/// with 503 and closed, so a flood cannot pin the cap or stop the accept loop.
-/// Unset or `0` stores `usize::MAX`, so that path does not run. Actix keeps
-/// the `Extensions` from `on_connect`
-/// until the connection dispatcher drops, so `CountedConnection` lives as long
-/// as the connection. On glibc the same count tells `malloc_trim` when a burst
-/// has drained.
 static OPEN_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
 static CONNECTION_CAP: AtomicUsize = AtomicUsize::new(usize::MAX);
 
@@ -283,14 +213,8 @@ impl Drop for CountedConnection {
     }
 }
 
-/// Set on a connection that arrived when `OPEN_CONNECTIONS` was already at the cap.
 struct OverCapacity;
 
-/// Runs once per accepted connection. `TCP_NODELAY`, and on Linux
-/// `TCP_USER_TIMEOUT` (10 seconds) and `TCP_NOTSENT_LOWAT` (16 KiB), are set
-/// on the listening socket. An accepted socket inherits them, so they are not
-/// set again here. Actix times out request heads and keep-alive, not a body
-/// write that has stalled; the inherited user-timeout covers that write.
 fn tune_accepted_socket(_conn: &dyn std::any::Any, ext: &mut actix_web::dev::Extensions) {
     let cap = CONNECTION_CAP.load(Ordering::Relaxed);
     let prev = OPEN_CONNECTIONS.fetch_add(1, Ordering::Relaxed);
@@ -302,9 +226,6 @@ fn tune_accepted_socket(_conn: &dyn std::any::Any, ext: &mut actix_web::dev::Ext
     }
 }
 
-/// `TCP_NODELAY`, `TCP_USER_TIMEOUT` and `TCP_NOTSENT_LOWAT` on the listener.
-/// A failed set is logged and ignored: Actix still sets `TCP_NODELAY` on each
-/// accepted socket, and the request timeouts still close a stalled head.
 fn inherit_tcp_options(socket: &socket2::Socket) {
     if let Err(e) = socket.set_tcp_nodelay(true) {
         eprintln!("TCP_NODELAY: {e}");
@@ -320,9 +241,6 @@ fn inherit_tcp_options(socket: &socket2::Socket) {
     }
 }
 
-/// One listening socket. Same flags Actix's `bind` uses (`SO_REUSEADDR`, and
-/// on Windows `IPV6_V6ONLY` off so `::` also takes IPv4), plus the inherited
-/// TCP options and `listen(i32::MAX)`.
 fn listen_on(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpListener> {
     let socket = socket2::Socket::new(
         socket2::Domain::for_address(addr),
@@ -343,8 +261,6 @@ fn listen_on(addr: std::net::SocketAddr) -> std::io::Result<std::net::TcpListene
     Ok(std::net::TcpListener::from(socket))
 }
 
-/// Bind every address `host:port` resolves to. One success is enough, matching
-/// Actix `HttpServer::bind`: a failure is returned only when every address fails.
 fn listen_all(host: &str, port: u16) -> std::io::Result<Vec<std::net::TcpListener>> {
     let mut listeners = Vec::new();
     let mut last_err = None;
@@ -361,9 +277,6 @@ fn listen_all(host: &str, port: u16) -> std::io::Result<Vec<std::net::TcpListene
     }
 }
 
-/// `listen` is called with `i32::MAX`. Linux, macOS and the BSDs clamp that to
-/// somaxconn, so the number printed at startup is the queue the kernel will
-/// actually use. When the clamp cannot be read, the requested backlog is printed.
 fn kernel_somaxconn() -> Option<u32> {
     #[cfg(target_os = "linux")]
     {
@@ -440,8 +353,6 @@ async fn main() -> std::io::Result<()> {
     let workers = thread::available_parallelism().map_or(1, |n| n.get());
     raise_nofile_to_hard();
 
-    // Bind before reading the site. A missing permission or a busy port fails
-    // here, instead of after the files have been loaded into RAM.
     let host = env::var("HOST")
         .ok()
         .filter(|v| !v.is_empty())
@@ -488,12 +399,6 @@ async fn main() -> std::io::Result<()> {
         });
     }
 
-    // `on_connect` is captured when the listener is handed over, so it is set
-    // before `.listen`. The socket is already listening: Actix's backlog
-    // (default 2048) is not used, and `listen(i32::MAX)` from above stays.
-    // Per-worker `max_connections` and `max_connection_rate` are
-    // `ACTIX_ACCEPT_LIMIT`, so a worker does not stop accepting.
-    // `max_connection_rate` only applies to TLS, which this server does not use.
     let server = HttpServer::new(|| App::new().default_service(web::to(serve)))
         .workers(workers)
         .worker_max_blocking_threads(BLOCKING_THREADS_PER_WORKER)
@@ -546,8 +451,6 @@ async fn serve(req: HttpRequest) -> HttpResponse {
             }
             return res;
         }
-        // Browsers request /favicon.ico on their own. When the site has
-        // favicon.png and no favicon.ico, send them to the file that exists.
         if key.eq_ignore_ascii_case("favicon.ico") && files.contains_key("favicon.png") {
             let mut res = status(StatusCode::MOVED_PERMANENTLY, REDIRECT_CACHE_CONTROL);
             let location = "/favicon.png".to_owned() + &query(&req);
@@ -579,7 +482,6 @@ async fn serve(req: HttpRequest) -> HttpResponse {
         return res;
     }
 
-    // Shared with the cached file (Bytes refcount), not a copy of the bytes.
     let table = f.pick.load();
     let Variant { mut body, enc } = negotiated(&table, &req);
 
@@ -692,7 +594,6 @@ async fn serve_disk(f: &File, req: &HttpRequest) -> HttpResponse {
     let len = if f.size == 0 { 0 } else { end - start + 1 };
     let path = f.disk_path.as_ref().expect("disk file");
     let mut res = if req.method() == Method::HEAD || len == 0 {
-        // BodySize::Sized so Content-Length is the file (or range) length, not 0.
         HttpResponse::build(code).body(EmptySized(len as u64))
     } else {
         match open_range(path, start as u64, len as u64).await {
@@ -746,8 +647,6 @@ fn accept_encoding(req: &HttpRequest) -> EncodingPrefs {
         .get(ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    // What Cloudflare sends on every request; skip parsing it. Both are
-    // accepted, and Brotli wins.
     if ae == "gzip, br" || ae == "br, gzip" {
         return EncodingPrefs {
             br: true,
@@ -757,10 +656,6 @@ fn accept_encoding(req: &HttpRequest) -> EncodingPrefs {
     parse_accept_encoding(ae)
 }
 
-/// Which codings the request accepts, per RFC 9110 §12.5.3. Codings are
-/// case-insensitive, `;q=0` refuses one, and `*` stands for every coding not
-/// named. `x-gzip` is the old name for gzip. Brotli wins over gzip. Any other
-/// request is answered with the original bytes.
 fn parse_accept_encoding(ae: &str) -> EncodingPrefs {
     let mut br = None;
     let mut gzip = None;
@@ -790,16 +685,13 @@ fn parse_accept_encoding(ae: &str) -> EncodingPrefs {
     }
 }
 
-/// `true` when this parameter is `q=0` (any q <= 0). A missing or broken q is not a refusal.
 fn q_is_zero(p: &str) -> bool {
-    // get() rather than [..2]: a non-ASCII byte must not panic (panic = abort)
     p.get(..2).is_some_and(|k| k.eq_ignore_ascii_case("q="))
         && p.get(2..)
             .and_then(|v| v.trim().parse::<f32>().ok())
             .is_some_and(|q| q <= 0.0)
 }
 
-/// Brotli, then gzip, then the original bytes. A missing compressed copy is skipped.
 fn pick_variant(table: &PickTable, prefs: EncodingPrefs) -> &Variant {
     if prefs.br && table[ACCEPT_BR].enc.is_some() {
         &table[ACCEPT_BR]
@@ -839,8 +731,6 @@ fn security_headers(h: &mut HeaderMap) {
     );
 }
 
-/// Past `MAX_CONNECTIONS`: accept already happened, answer and close.
-/// No body, no cache headers, no file lookup.
 fn overloaded() -> HttpResponse {
     let mut res = HttpResponse::build(StatusCode::SERVICE_UNAVAILABLE);
     res.force_close();
@@ -898,9 +788,6 @@ async fn not_found(files: &Files, req: &HttpRequest) -> HttpResponse {
     res
 }
 
-/// `404.html` past the cache budget is streamed from disk with status 404.
-/// A missing file on disk falls back to the short plain 404, and does not call
-/// `not_found` again.
 async fn disk_not_found(f: &File, req: &HttpRequest) -> HttpResponse {
     let len = f.size as u64;
     let path = f.disk_path.as_ref().expect("disk 404");
@@ -919,7 +806,6 @@ async fn disk_not_found(f: &File, req: &HttpRequest) -> HttpResponse {
     res
 }
 
-/// `body` is a refcounted slice of the cached file.
 fn response(code: StatusCode, body: Bytes) -> HttpResponse {
     if body.len() > BODY_PIECE {
         HttpResponse::build(code).body(Pieces(body))
@@ -1082,9 +968,6 @@ fn hash_file(path: &Path) -> std::io::Result<(u64, usize)> {
     Ok((h, size))
 }
 
-/// `/.well-known/` is served (ACME and similar). Every other dotfile and dotdir
-/// is skipped. Symlinks are not followed, and a symlink is not a regular file,
-/// so `is_file()` below skips it too.
 fn include_entry(entry: &walkdir::DirEntry) -> bool {
     if entry.depth() == 0 {
         return true;
@@ -1102,7 +985,6 @@ fn load(root: &Path, max_in_memory: usize, cache_budget: u64) -> Files {
         .filter_entry(include_entry);
 
     for entry in walker.flatten() {
-        // Symlinks are not files when follow_links is off, so they are skipped.
         if !entry.file_type().is_file() {
             continue;
         }
@@ -1119,7 +1001,6 @@ fn load(root: &Path, max_in_memory: usize, cache_budget: u64) -> Files {
             .collect::<Vec<_>>()
             .join("/");
         let len = meta.len();
-        // A file that cannot fit, even before its compressed copies, is not read in.
         let source =
             if len > max_in_memory as u64 || cached_bytes.saturating_add(len) > cache_budget {
                 let Ok((hash, size)) = hash_file(path) else {
@@ -1233,7 +1114,6 @@ fn add(files: &mut Files, rel: String, source: FileSource) {
     );
 }
 
-/// Fast Brotli of `body` when this version compresses that type and the copy is smaller.
 fn brotli_for(ctype: &str, body: &[u8]) -> Option<Bytes> {
     if COMPRESSION && compressible(ctype) {
         smaller(brotli_of(body, BROTLI_FAST, BROTLI_MAX_WINDOW), body.len())
@@ -1242,7 +1122,6 @@ fn brotli_for(ctype: &str, body: &[u8]) -> Option<Bytes> {
     }
 }
 
-/// Gzip of `body` when this version compresses that type and the copy is smaller.
 fn gzip_for(ctype: &str, body: &[u8]) -> Option<Bytes> {
     if COMPRESSION && compressible(ctype) {
         smaller(gzip_of(body), body.len())
@@ -1251,7 +1130,6 @@ fn gzip_for(ctype: &str, body: &[u8]) -> Option<Bytes> {
     }
 }
 
-/// Gzip with a zero mtime, so the same file always produces the same bytes.
 fn gzip_of(b: &[u8]) -> Option<Vec<u8>> {
     let mut enc = GzBuilder::new().write(
         Vec::with_capacity(b.len() / 2),
@@ -1261,7 +1139,6 @@ fn gzip_of(b: &[u8]) -> Option<Vec<u8>> {
     enc.finish().ok()
 }
 
-/// Build a header value without leaking it for the process lifetime.
 fn static_value(value: String, fallback: &'static str) -> HeaderValue {
     HeaderValue::try_from(value).unwrap_or_else(|_| HeaderValue::from_static(fallback))
 }
@@ -1283,7 +1160,6 @@ fn recompress(files: &Files) {
                 while let Some(f) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let old = f.pick.load_full();
                     let current = &old[ACCEPT_BR];
-                    // The strongest copy is kept until the server exits, so it is static.
                     let br = brotli_of(&f.body, BROTLI_BEST, brotli_window(f.body.len()))
                         .filter(|c| !c.is_empty() && c.len() < current.body.len())
                         .map(Bytes::from)
@@ -1472,10 +1348,6 @@ fn return_large_blocks_when_freed() {
     }
 }
 
-/// glibc keeps freed allocations in its arenas. Every 10 seconds, if open
-/// connections have fallen by more than 512 from the recent peak, hand that
-/// memory back. Skipped without glibc: `malloc_trim` is a glibc call, and musl
-/// already returns free pages to the OS.
 fn release_memory_after_bursts() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -1534,8 +1406,6 @@ fn env_u64(key: &str, fallback: u64) -> u64 {
     }
 }
 
-/// `CACHE_MEMORY`: a byte count, or a count with a suffix (`512M`, `2G`).
-/// The suffix is a power of 1024. `512M` is 512 MiB.
 fn env_byte_size(key: &str, fallback: u64) -> u64 {
     match env::var(key) {
         Ok(v) if !v.is_empty() => parse_byte_size(&v).unwrap_or_else(|e| {
@@ -1572,13 +1442,6 @@ fn parse_byte_size(raw: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{raw} is too large"))
 }
 
-/// RAM this process may use: the smaller of `MemTotal` and the tightest cgroup
-/// limit above it. cgroup v2 `memory.max` is tried first (`max` means unlimited
-/// and is skipped). When that file is missing, cgroup v1
-/// `memory.limit_in_bytes` is read, and the huge unlimited value is ignored.
-/// If `/proc/self/cgroup` has no `0::/path` line, `/sys/fs/cgroup/memory.max`
-/// is read on its own. Off Linux, or when none of those can be read, use the
-/// host's physical RAM, then 1 GiB.
 fn usable_memory() -> u64 {
     #[cfg(target_os = "linux")]
     {
@@ -1602,7 +1465,6 @@ fn fallback_usable_memory() -> u64 {
 fn physical_memory() -> Option<u64> {
     #[cfg(unix)]
     {
-        // A negative result means this host does not report the value.
         let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         if let (Ok(pages), Ok(page)) = (u64::try_from(pages), u64::try_from(page)) {
@@ -1658,7 +1520,6 @@ fn windows_physical_memory() -> Option<u64> {
     }
 }
 
-/// `MAX_CONNECTIONS` when it is a positive number. Unset or `0` is no cap.
 fn configured_max_connections() -> usize {
     let n = env_usize("MAX_CONNECTIONS", 0);
     if n == 0 {
@@ -1668,9 +1529,6 @@ fn configured_max_connections() -> usize {
     }
 }
 
-/// Raise the soft open-file limit to the hard limit. `increase_nofile_limit`
-/// will not pass the hard limit, and does nothing when the soft limit is
-/// already there. Windows has no Unix rlimit.
 fn raise_nofile_to_hard() {
     #[cfg(unix)]
     {
@@ -1688,8 +1546,6 @@ fn raise_nofile_to_hard() {
     }
 }
 
-/// Bytes that may be held in request heads. `HEAD_MEMORY` overrides it.
-/// Actix cannot apply this as a per-connection cap; see `ACTIX_HEADER_LIMIT`.
 fn head_budget(usable: u64) -> u64 {
     env_u64("HEAD_MEMORY", usable / 16)
 }
@@ -1707,10 +1563,6 @@ fn mem_total_bytes() -> Option<u64> {
     None
 }
 
-/// Smallest numeric cgroup memory limit from this process up to the root.
-/// v2 `memory.max` wins when it names a number. Otherwise v1
-/// `memory.limit_in_bytes` is used. `None` when every level is unlimited or
-/// unreadable.
 #[cfg(target_os = "linux")]
 fn cgroup_memory_limit() -> Option<u64> {
     let v2 = match self_cgroup_rel() {
@@ -1723,9 +1575,6 @@ fn cgroup_memory_limit() -> Option<u64> {
     cgroup_v1_memory_limit()
 }
 
-/// cgroup v1 reports "unlimited" as a huge page-aligned integer (often
-/// 9223372036854771712). Anything at or above 1 EiB is that sentinel, not a
-/// real cap.
 #[cfg(target_os = "linux")]
 const CGROUP_V1_UNLIMITED: u64 = 1 << 60;
 
@@ -1753,7 +1602,6 @@ fn cgroup_v1_memory_limit() -> Option<u64> {
     best
 }
 
-/// `id:controllers:path` line whose controllers include `memory`.
 #[cfg(target_os = "linux")]
 fn self_cgroup_v1_rel() -> Option<String> {
     let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
@@ -1780,8 +1628,6 @@ fn read_memory_limit_v1(path: impl AsRef<Path>) -> Option<u64> {
     }
 }
 
-/// Path inside the cgroup fs from a `0::/path` line, or `None` when that line
-/// is missing. `/` and an empty path both mean the root cgroup.
 #[cfg(target_os = "linux")]
 fn self_cgroup_rel() -> Option<String> {
     let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
@@ -1815,7 +1661,6 @@ fn tightest_memory_max(rel: &str) -> Option<u64> {
     best
 }
 
-/// `memory.max` is a byte count, or `max` when the controller sets no limit.
 #[cfg(target_os = "linux")]
 fn read_memory_max(path: impl AsRef<Path>) -> Option<u64> {
     let text = std::fs::read_to_string(path).ok()?;
