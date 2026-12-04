@@ -539,6 +539,16 @@ async fn serve(req: HttpRequest) -> HttpResponse {
             }
             return res;
         }
+        // Browsers request /favicon.ico on their own. When the site has
+        // favicon.png and no favicon.ico, send them to the file that exists.
+        if key.eq_ignore_ascii_case("favicon.ico") && files.contains_key("favicon.png") {
+            let mut res = status(StatusCode::MOVED_PERMANENTLY, REDIRECT_CACHE_CONTROL);
+            let location = "/favicon.png".to_owned() + &query(&req);
+            if let Ok(loc) = HeaderValue::from_str(&location) {
+                res.headers_mut().insert(LOCATION, loc);
+            }
+            return res;
+        }
         return not_found(files, &req).await;
     };
 
