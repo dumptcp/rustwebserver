@@ -28,12 +28,12 @@ Use **`cache-all`** if you are not sure. That is the right pick for most people.
 
 | Folder | In plain words |
 |---|---|
-| `cache-all` | **Recommended.** Shrinks text files, and browsers may keep every file, including HTML pages, for one year. |
+| `cache-all` | **Recommended.** Shrinks text files. Browsers may keep HTML pages for five minutes, and images, CSS, JavaScript, and other files for one year. |
 | `cache-assets-only` | Shrinks text files. Browsers check `.html` and `.htm` pages with the server on every visit, and may keep images, CSS, and JavaScript for one year. |
 | `cache-1-minute` | Shrinks text files. Browsers may keep HTML for one minute, and other files for one year. Fits a blog or a news page that changes often. |
 | `no-cache` | Sends each file unchanged, and tells browsers to keep nothing. Useful while you are editing the site. |
 | `no-cache+compression` | Shrinks text files, and tells browsers to keep nothing. |
-| `cache-all-no-compression` | Sends files unchanged. Browsers may keep every file, including pages, for one year. Uses less CPU when the server starts. |
+| `cache-all-no-compression` | Sends files unchanged. Browsers may keep HTML pages for five minutes, and other files for one year. Uses less CPU when the server starts. |
 | `cache-assets-only-no-compression` | Sends files unchanged. Browsers check HTML on every visit, and may keep other files for one year. |
 | `cache-1-minute-no-compression` | Sends files unchanged. Browsers may keep HTML for one minute, and other files for one year. |
 
@@ -43,7 +43,7 @@ The six `cache-*` folders send an ETag, a fingerprint of the file. When the visi
 
 Every version can serve video and audio, including seeking inside the file. That works for files read from disk too.
 
-With `cache-all`, a browser may keep a page for a year. After you change a file, restart the server. If visitors still see the old file, give it a new name, or add `?v=2` on the link. When Cloudflare sits in front, purge its cache as well (Caching, then Configuration, then Purge Everything). If you edit pages often and want visitors to see changes quickly, use `cache-1-minute` or `cache-assets-only` instead.
+With `cache-all`, a browser may keep an HTML page for five minutes. It may reuse that page for one more minute while it asks for a fresh copy, and for one day if the server cannot be reached. Images, CSS, JavaScript, and other files may be kept for a year. After you change a file, restart the server. If visitors still see an old image, stylesheet, or script, give it a new name, or add `?v=2` on the link. When Cloudflare sits in front, purge its cache as well (Caching, then Configuration, then Purge Everything). If you want HTML checked every minute, use `cache-1-minute`. If you want HTML checked on every visit, use `cache-assets-only`.
 
 In the steps below, replace `cache-all` with another folder name if you picked a different one.
 
@@ -144,9 +144,9 @@ This is part of the setup. The server speaks plain HTTP on port 80. Cloudflare c
 
 In the Cloudflare dashboard, proxy the DNS record (the orange cloud) and set SSL/TLS to **Flexible**. **Full** and **Full (strict)** try HTTPS to your server, and visitors get an error page, because nothing here speaks HTTPS. **Always Use HTTPS** (SSL/TLS, then Edge Certificates) sends `http://` visitors to `https://`.
 
-`cache-all` marks pages as cacheable for a year. Cloudflare still does not cache HTML unless you add a Cache Rule: **Eligible for cache**, Edge TTL **Use cache-control header if present**, Browser TTL **Respect origin**.
+`cache-all` marks HTML as cacheable for five minutes (`max-age=300`, `stale-while-revalidate=60`, `stale-if-error=86400`) and other files for a year. Cloudflare still does not cache HTML unless you add a Cache Rule: **Eligible for cache**, Edge TTL **Use cache-control header if present**, Browser TTL **Respect origin**.
 
-Versions that compress files send `no-transform` on every file. That tells Cloudflare to pass the file on unchanged, keep the ETag, and skip adding its own scripts to the page. Versions that do not compress add `no-transform` only on files that are already compressed (images other than SVG and ICO, video, audio, WOFF and WOFF2, PDF, ZIP, and similar). HTML, CSS, JavaScript, SVG, ICO, and TTF/OTF stay open so Cloudflare can compress them. Bot Fight Mode can strip ETags from pages. Turn it off when you want pages answered with `304`.
+Versions that compress files send `no-transform` on every file. That tells Cloudflare to pass the file on unchanged, keep the ETag, and skip adding its own scripts to the page. Versions that do not compress add `no-transform` only on files that are already compressed (images other than SVG and ICO, video, audio, WOFF and WOFF2, PDF, ZIP, and similar). HTML, CSS, JavaScript, SVG, ICO, and TTF/OTF stay open so Cloudflare can compress them. HTML from `cache-all-no-compression` is the exception: its five-minute header includes `no-transform`. Bot Fight Mode can strip ETags from pages. Turn it off when you want pages answered with `304`.
 
 ### The firewall file
 
@@ -429,7 +429,7 @@ To see if it is loaded, run `sudo nft list table inet webfw`. If that says the t
 
 Restart the server after any change in the site folder. Sizes and ETags are fixed at startup.
 
-`cache-all` tells browsers they may keep each file for a year. Rename the file, or link to it as `style.css?v=2`. With Cloudflare, purge the cache (Caching, then Configuration, then Purge Everything).
+`cache-all` tells browsers they may keep HTML for five minutes and other files for a year. Rename a stylesheet, script, or image, or link to it as `style.css?v=2`. With Cloudflare, purge the cache (Caching, then Configuration, then Purge Everything).
 
 ### Fonts, images, or scripts from another site do not load
 

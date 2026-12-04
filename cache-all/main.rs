@@ -1,5 +1,5 @@
 // ================================================================ settings
-// Version: cache-all (every file cached for a year).
+// Version: cache-all (HTML cached for 5 minutes, other files for a year).
 // This block is the only difference between the eight versions of this server; the same
 // folder of dumptcp/rawrustwebserver and dumptcp/golangwebserver uses the same settings.
 
@@ -9,10 +9,10 @@
 const COMPRESSION: bool = true;
 /// Send an ETag with every file and answer 304 Not Modified while it still matches.
 const ETAGS: bool = true;
-/// Cache-Control for files under /assets/ (give them a content hash in their name), and
-/// for every other file: HTML, favicon, JSON, robots.txt, ...
+/// Cache-Control for .html / .htm files, and for every other file.
+const HTML_CACHE_CONTROL: &str =
+    "public, max-age=300, stale-while-revalidate=60, stale-if-error=86400, no-transform";
 const ASSET_CACHE_CONTROL: &str = "public, max-age=31536000, immutable, no-transform";
-const OTHER_CACHE_CONTROL: &str = "public, max-age=31536000, immutable, no-transform";
 /// Add `no-transform` only to file types that are already compressed (images, fonts,
 /// video, ...), so Cloudflare can still compress text files itself.
 const NO_TRANSFORM_ONLY_FOR_PRECOMPRESSED_TYPES: bool = false;
@@ -23,10 +23,11 @@ const ERROR_CACHE_CONTROL: &str = "no-store";
 /// Which Cache-Control string a file gets. This is part of the settings block:
 /// the other seven folders differ only here and in the constants above.
 fn cache_control_for(rel: &str) -> &'static str {
-    if rel.starts_with("assets/") {
-        ASSET_CACHE_CONTROL
+    let lower = rel.to_ascii_lowercase();
+    if lower.ends_with(".html") || lower.ends_with(".htm") {
+        HTML_CACHE_CONTROL
     } else {
-        OTHER_CACHE_CONTROL
+        ASSET_CACHE_CONTROL
     }
 }
 

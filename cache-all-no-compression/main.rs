@@ -1,5 +1,5 @@
 // ================================================================ settings
-// Version: cache-all-no-compression (every file cached for a year, no compression).
+// Version: cache-all-no-compression (HTML cached for 5 minutes, other files for a year, no compression).
 // This block is the only difference between the eight versions of this server; the same
 // folder of dumptcp/rawrustwebserver and dumptcp/golangwebserver uses the same settings.
 
@@ -10,7 +10,8 @@ const COMPRESSION: bool = false;
 /// Send an ETag with every file and answer 304 Not Modified while it still matches.
 const ETAGS: bool = true;
 /// Cache-Control for .html / .htm files, and for every other file.
-const HTML_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+const HTML_CACHE_CONTROL: &str =
+    "public, max-age=300, stale-while-revalidate=60, stale-if-error=86400, no-transform";
 const ASSET_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 /// Add `no-transform` only to file types that are already compressed (images, fonts,
 /// video, ...), so Cloudflare can still compress text files itself.
