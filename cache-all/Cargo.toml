@@ -8,13 +8,13 @@ name = "rustwebserver"
 path = "main.rs"
 
 [dependencies]
-actix-web = { version = "4.21.0", default-features = false, features = ["macros"] }
+actix-web = { version = "4.22.0", default-features = false, features = ["macros"] }
 bytes = "1.12.2"
 arc-swap = "1.9.5"
 rlimit = "0.12.0"
 brotli = "9.1.5"
 flate2 = "1.1.11"
-walkdir = "2.5.1"
+walkdir = "3.0.0"
 mime_guess = "2.0.5"
 percent-encoding = "2.3.2"
 libc = "0.2.191"
