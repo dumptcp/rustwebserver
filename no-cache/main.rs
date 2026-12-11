@@ -20,8 +20,9 @@ use std::{
     convert::Infallible,
     env,
     ffi::OsStr,
+    future::Future,
     hash::{BuildHasherDefault, Hasher},
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     net::ToSocketAddrs,
     path::{Path, PathBuf},
     pin::Pin,
@@ -30,13 +31,13 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc, OnceLock,
     },
-    task::{Context, Poll},
+    task::{ready, Context, Poll},
     thread,
     time::{Duration, Instant},
 };
 
 use actix_web::{
-    body::{BodySize, MessageBody, SizedStream},
+    body::{BodySize, MessageBody},
     http::{
         header::{
             HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, ACCEPT_RANGES, ALLOW,
@@ -50,11 +51,9 @@ use actix_web::{
     web, App, HttpRequest, HttpResponse, HttpServer,
 };
 use arc_swap::ArcSwap;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use flate2::{Compression, GzBuilder};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio_util::io::ReaderStream;
 
 const BROTLI_FAST: u32 = 6;
 const BROTLI_BEST: u32 = 11;
@@ -82,6 +81,7 @@ const LISTEN_BACKLOG: i32 = i32::MAX;
 const ACTIX_ACCEPT_LIMIT: usize = usize::MAX / 2;
 const H1_WRITE_BUFFER: usize = 8 * 1024;
 const BLOCKING_THREADS_PER_WORKER: usize = 32;
+const DISK_PIECE: u64 = 128 * 1024;
 const BODY_PIECE: usize = 64 * 1024;
 
 const CONTENT_SECURITY_POLICY_VALUE: &str = "default-src 'self'; \
@@ -589,7 +589,7 @@ async fn serve_disk(f: &File, req: &HttpRequest) -> HttpResponse {
     let mut res = if req.method() == Method::HEAD || len == 0 {
         HttpResponse::build(code).body(EmptySized(len as u64))
     } else {
-        match open_range(path, start as u64, len as u64).await {
+        match open_range(path, start as u64, len as u64) {
             Ok(stream) => HttpResponse::build(code).body(stream),
             Err(_) => return not_found(files(), req).await,
         }
@@ -610,19 +610,108 @@ async fn serve_disk(f: &File, req: &HttpRequest) -> HttpResponse {
     res
 }
 
-async fn open_range(
-    path: &Path,
-    start: u64,
-    len: u64,
-) -> std::io::Result<SizedStream<ReaderStream<tokio::io::Take<tokio::fs::File>>>> {
-    let mut file = tokio::fs::File::open(path).await?;
+fn open_range(path: &Path, start: u64, len: u64) -> std::io::Result<DiskBody> {
+    let mut file = std::fs::File::open(path)?;
     if start > 0 {
-        file.seek(std::io::SeekFrom::Start(start)).await?;
+        file.seek(SeekFrom::Start(start))?;
     }
-    Ok(SizedStream::new(
-        len,
-        ReaderStream::with_capacity(file.take(len), 64 * 1024),
-    ))
+    Ok(DiskBody {
+        file: Some(file),
+        size: len,
+        left: len,
+        read: None,
+        buf: Bytes::new(),
+    })
+}
+
+type DiskRead = actix_web::rt::task::JoinHandle<(std::fs::File, std::io::Result<BytesMut>)>;
+
+struct DiskBody {
+    file: Option<std::fs::File>,
+    size: u64,
+    left: u64,
+    read: Option<DiskRead>,
+    buf: Bytes,
+}
+
+impl MessageBody for DiskBody {
+    type Error = std::io::Error;
+
+    fn size(&self) -> BodySize {
+        BodySize::Sized(self.size)
+    }
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Bytes, std::io::Error>>> {
+        if self.left == 0 {
+            return Poll::Ready(None);
+        }
+        if let Some(mut file) = self.file.take() {
+            let n = self.left.min(DISK_PIECE) as usize;
+            let mut buf = match std::mem::take(&mut self.buf).try_into_mut() {
+                Ok(buf) if buf.len() >= n => buf,
+                _ => BytesMut::zeroed(n),
+            };
+            buf.truncate(n);
+            let cached = read_cached(&file, &mut buf);
+            if cached == n {
+                self.file = Some(file);
+                return Poll::Ready(Some(Ok(self.sent(buf))));
+            }
+            self.read = Some(actix_web::rt::task::spawn_blocking(move || {
+                let read = file.read_exact(&mut buf[cached..]).map(|()| buf);
+                (file, read)
+            }));
+        }
+        let read = self.read.as_mut().expect("disk read");
+        let (file, buf) = ready!(Pin::new(read).poll(cx)).map_err(std::io::Error::other)?;
+        self.read = None;
+        self.file = Some(file);
+        Poll::Ready(Some(buf.map(|buf| self.sent(buf))))
+    }
+}
+
+impl DiskBody {
+    fn sent(&mut self, buf: BytesMut) -> Bytes {
+        self.left -= buf.len() as u64;
+        self.buf = buf.freeze();
+        self.buf.clone()
+    }
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+fn read_cached(file: &std::fs::File, buf: &mut [u8]) -> usize {
+    use std::os::fd::AsRawFd;
+    let mut done = 0;
+    while done < buf.len() {
+        let iov = libc::iovec {
+            iov_base: buf[done..].as_mut_ptr().cast(),
+            iov_len: buf.len() - done,
+        };
+        let n = unsafe {
+            libc::syscall(
+                libc::SYS_preadv2,
+                libc::c_long::from(file.as_raw_fd()),
+                &iov as *const libc::iovec,
+                1 as libc::c_long,
+                -1 as libc::c_long,
+                0 as libc::c_long,
+                libc::c_long::from(libc::RWF_NOWAIT),
+            )
+        };
+        if n <= 0 {
+            break;
+        }
+        done += n as usize;
+    }
+    done
+}
+
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+fn read_cached(_: &std::fs::File, _: &mut [u8]) -> usize {
+    0
 }
 
 struct EncodingPrefs {
@@ -790,7 +879,7 @@ async fn disk_not_found(f: &File, req: &HttpRequest) -> HttpResponse {
     let mut res = if req.method() == Method::HEAD || len == 0 {
         HttpResponse::build(StatusCode::NOT_FOUND).body(EmptySized(len))
     } else {
-        match open_range(path, 0, len).await {
+        match open_range(path, 0, len) {
             Ok(stream) => HttpResponse::build(StatusCode::NOT_FOUND).body(stream),
             Err(_) => return plain_not_found(),
         }

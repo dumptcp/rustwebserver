@@ -792,8 +792,6 @@ dependencies = [
  "percent-encoding",
  "rlimit",
  "socket2",
- "tokio",
- "tokio-util",
  "walkdir",
 ]
 
