@@ -445,6 +445,8 @@ The rule is the `Content-Security-Policy` header. To make it stricter, open `mai
 
 Responses also send `Strict-Transport-Security` for one year on your domain only. Subdomains are not included.
 
+`Permissions-Policy` is `interest-cohort=(), browsing-topics=()`. That only opts out of those two privacy features. Camera, microphone, location, autoplay, payment, fullscreen, and embedded video stay available. `Cross-Origin-Opener-Policy` is `same-origin-allow-popups`, so a sign-in or payment window can return to the page. `Referrer-Policy` is `strict-origin-when-cross-origin`. `Cross-Origin-Resource-Policy` is `cross-origin`. `X-Content-Type-Options` is `nosniff` and `X-Frame-Options` is `SAMEORIGIN`.
+
 ### A form gets 405
 
 The server answers `GET` and `HEAD`. A form or script that sends `POST`, `PUT`, or `DELETE` gets `405 Method Not Allowed`. It serves files that already exist. It does not run PHP, Python, or other site code.

@@ -99,11 +99,7 @@ const CONTENT_SECURITY_POLICY_VALUE: &str = "default-src 'self'; \
     connect-src 'self' https:; \
     object-src 'none'";
 
-const PERMISSIONS_POLICY_VALUE: &str = "accelerometer=(), autoplay=(), camera=(), \
-    display-capture=(), encrypted-media=(), fullscreen=(self), \
-    geolocation=(), gyroscope=(), magnetometer=(), microphone=(), \
-    midi=(), payment=(), picture-in-picture=(self), publickey-credentials-get=(), \
-    screen-wake-lock=(), sync-xhr=(), usb=(), xr-spatial-tracking=()";
+const PERMISSIONS_POLICY_VALUE: &str = "interest-cohort=(), browsing-topics=()";
 
 const REDIRECT_KEEP: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'/')
@@ -725,7 +721,7 @@ fn security_headers(h: &mut HeaderMap) {
     );
     h.insert(
         HeaderName::from_static("cross-origin-opener-policy"),
-        HeaderValue::from_static("same-origin"),
+        HeaderValue::from_static("same-origin-allow-popups"),
     );
     h.insert(
         HeaderName::from_static("cross-origin-resource-policy"),
