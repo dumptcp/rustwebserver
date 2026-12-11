@@ -303,11 +303,10 @@ ROOT="$HOME/rustwebserver/cache-all/www" ./target/release/rustwebserver
 | `CACHE_MEMORY` | usable RAM / 4 | RAM budget for cached file bytes, including each file's Brotli and gzip copies when this version compresses files. A plain number is bytes. A suffix is a power of 1024: `512M` is 512 MiB, `2G` is 2 GiB. `K`, `M`, `G`, `T` and the `KB` / `MB` / `MiB` forms all work. Files past the budget are streamed from disk with the same headers, and that stream is not pre-compressed. The site still serves every file. | `CACHE_MEMORY=512M` |
 | `MAX_IN_MEMORY` | `2097152` (2 MiB) | A single file larger than this is always read from disk, even when the cache has room left. Plain number of bytes. | `MAX_IN_MEMORY=1048576` |
 | `MAX_CONNECTIONS` | unlimited | How many visitors are served at once. Unset or `0` does not cap connections. A positive number is a process-wide cap: past it the server still accepts the connection, replies `503 Service Unavailable` with `Retry-After: 1` and an empty body, then closes. | `MAX_CONNECTIONS=4096` |
-| `HEAD_MEMORY` | usable RAM / 16 | Budget for request headers. The server prints it at startup. Actix still refuses a header larger than 128 KiB, and that cap cannot be lowered. Plain number of bytes. A suffix such as `64M` is rejected. | `HEAD_MEMORY=8388608` |
 
 Usable RAM is the smaller of the machine's memory and any cgroup limit on this process. On macOS, FreeBSD, and Windows it is the machine's physical RAM, or 1 GiB when the system does not report a figure.
 
-On startup the server prints the folder, how many files are in memory, how many are read from disk, the cache budget, the connection cap, the head budget, and the keep-alive. It also raises its open-file soft limit to the hard limit.
+On startup the server prints the folder, how many files are in memory, how many are read from disk, the cache budget, the connection cap, and the keep-alive. It also raises its open-file soft limit to the hard limit.
 
 `CACHE_MEMORY` is the only setting that accepts a `512M` style suffix.
 

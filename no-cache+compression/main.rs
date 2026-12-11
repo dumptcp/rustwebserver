@@ -342,7 +342,6 @@ async fn main() -> std::io::Result<()> {
     let keep_alive_secs = env_u64("KEEP_ALIVE", DEFAULT_KEEP_ALIVE_SECS).max(1);
     let usable = usable_memory();
     let cache_budget = env_byte_size("CACHE_MEMORY", usable / 4);
-    let head_budget = head_budget(usable);
     let max_connections = configured_max_connections();
     let workers = thread::available_parallelism().map_or(1, |n| n.get());
     raise_nofile_to_hard();
@@ -375,7 +374,7 @@ async fn main() -> std::io::Result<()> {
         max_connections.to_string()
     };
     println!(
-        "usable memory: {usable} bytes, max connections: {max_connections_label} ({workers} workers), listen backlog: {backlog}, head budget: {head_budget} bytes, keep-alive: {keep_alive_secs} seconds"
+        "usable memory: {usable} bytes, max connections: {max_connections_label} ({workers} workers), listen backlog: {backlog}, keep-alive: {keep_alive_secs} seconds"
     );
     println!(
         "max in-memory file: {max_in_memory} bytes, request head cap: {ACTIX_HEADER_LIMIT} bytes (Actix HTTP/1 limit, not configurable)"
@@ -1541,10 +1540,6 @@ fn raise_nofile_to_hard() {
             Err(e) => eprintln!("could not raise open file limit: {e}"),
         }
     }
-}
-
-fn head_budget(usable: u64) -> u64 {
-    env_u64("HEAD_MEMORY", usable / 16)
 }
 
 #[cfg(target_os = "linux")]
