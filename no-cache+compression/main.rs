@@ -86,19 +86,17 @@ const BODY_PIECE: usize = 64 * 1024;
 
 const CONTENT_SECURITY_POLICY_VALUE: &str = "default-src 'self'; \
     base-uri 'self'; \
-    form-action 'self'; \
-    frame-ancestors 'none'; \
-    img-src 'self' data: blob:; \
-    media-src 'self' data: blob:; \
-    style-src 'self' 'unsafe-inline'; \
-    script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; \
+    form-action 'self' https:; \
+    frame-ancestors 'self'; \
+    frame-src https:; \
+    img-src 'self' https: data: blob:; \
+    media-src 'self' https: data: blob:; \
+    style-src 'self' 'unsafe-inline' https:; \
+    script-src 'self' 'unsafe-inline' https: 'wasm-unsafe-eval'; \
     worker-src 'self' blob:; \
-    font-src 'self'; \
-    connect-src 'self'; \
-    object-src 'none'; \
-    upgrade-insecure-requests; \
-    require-trusted-types-for 'script'; \
-    trusted-types 'none'";
+    font-src 'self' https: data:; \
+    connect-src 'self' https:; \
+    object-src 'none'";
 
 const PERMISSIONS_POLICY_VALUE: &str = "accelerometer=(), autoplay=(), camera=(), \
     display-capture=(), encrypted-media=(), fullscreen=(self), \
@@ -626,7 +624,10 @@ async fn open_range(
     if start > 0 {
         file.seek(std::io::SeekFrom::Start(start)).await?;
     }
-    Ok(SizedStream::new(len, ReaderStream::new(file.take(len))))
+    Ok(SizedStream::new(
+        len,
+        ReaderStream::with_capacity(file.take(len), 64 * 1024),
+    ))
 }
 
 struct EncodingPrefs {
@@ -708,10 +709,10 @@ fn security_headers(h: &mut HeaderMap) {
         REFERRER_POLICY,
         HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
-    h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
     h.insert(
         STRICT_TRANSPORT_SECURITY,
-        HeaderValue::from_static("max-age=31536000; includeSubDomains; preload"),
+        HeaderValue::from_static("max-age=31536000"),
     );
     h.insert(
         CONTENT_SECURITY_POLICY,
@@ -727,7 +728,7 @@ fn security_headers(h: &mut HeaderMap) {
     );
     h.insert(
         HeaderName::from_static("cross-origin-resource-policy"),
-        HeaderValue::from_static("same-origin"),
+        HeaderValue::from_static("cross-origin"),
     );
 }
 

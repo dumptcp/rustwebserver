@@ -86,6 +86,12 @@ cd "$HOME/rustwebserver/cache-all"
 
 The first build downloads libraries and can take a few minutes. `--locked` uses the library versions in `Cargo.lock`, the versions this server was tested with. The finished program is `target/release/rustwebserver`.
 
+If the server has less than 1 GB of RAM (`free -m` shows it), add a temporary 1 GB swap file first so the build does not run out of memory. Skip this on bigger servers. It lasts until the next reboot, which is long enough for the build.
+
+```bash
+sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+```
+
 ```bash
 cd "$HOME/rustwebserver/cache-all"
 cargo build --release --locked
@@ -431,13 +437,13 @@ Restart the server after any change in the site folder. Sizes and ETags are fixe
 
 `cache-all` tells browsers they may keep HTML for five minutes and other files for a year. Rename a stylesheet, script, or image, or link to it as `style.css?v=2`. With Cloudflare, purge the cache (Caching, then Configuration, then Purge Everything).
 
-### Fonts, images, or scripts from another site do not load
+### Fonts, images, or scripts from another site
 
-The server sends a Content Security Policy: a rule that tells the browser to load things from your own site. Open `main.rs`, find `CONTENT_SECURITY_POLICY_VALUE`, and add the other site on the matching line (`font-src` for fonts, `script-src` for scripts, `img-src` for images, `connect-src` for APIs). Rebuild with `cargo build --release --locked`, then restart.
+Pages can load fonts, images, styles, scripts, videos, API calls, and embeds such as YouTube from any `https://` address. Google Fonts, CDN scripts, and analytics work without changes. A plain `http://` link to another site is blocked, so use its `https://` link. Other sites cannot put your pages in a frame. Your own pages can.
 
-Google Fonts needs `https://fonts.googleapis.com` on the `style-src` line and `https://fonts.gstatic.com` on the `font-src` line.
+The rule is the `Content-Security-Policy` header. To make it stricter, open `main.rs`, find `CONTENT_SECURITY_POLICY_VALUE`, and replace `https:` with the sites you use. Rebuild with `cargo build --release --locked`, then restart.
 
-Responses also send `Strict-Transport-Security` for one year, including every subdomain. Once a browser has seen that over HTTPS, each subdomain needs to work over HTTPS too.
+Responses also send `Strict-Transport-Security` for one year on your domain only. Subdomains are not included.
 
 ### A form gets 405
 
@@ -478,7 +484,7 @@ Then start it again (`Ctrl+C` and the run command, or `sudo systemctl restart ru
 
 ## Benchmarks
 
-On Tuesday Nov 24, 2026 (4:16–4:22 AM PT), the phoenixNAP dedicated server in Chicago (Intel Xeon E-2388G, 8 cores / 16 threads, 62 GiB RAM, Ubuntu 26.04.1, kernel 7.0, tuned sysctl and BBR) built each server's `cache-all` from main and ran it alone on 127.0.0.1 with no logging, serving the same 7-file site. The keep-alive default is now 120s.
+On Tuesday Nov 24, 2026, a dedicated server (Intel Xeon E-2388G, 8 cores / 16 threads, 62 GiB RAM, Ubuntu 26.04.1, kernel 7.0, tuned sysctl and BBR) built each server's `cache-all` from main and ran it alone on 127.0.0.1 with no logging, serving the same 7-file site. The keep-alive default is now 120s.
 
 Commits: [rawrust](https://github.com/dumptcp/rawrustwebserver) `9832e7b`, actix `4ec454c`, [golang](https://github.com/dumptcp/golangwebserver) `d63bff2`. The server was pinned with `taskset` to CPUs 0–3 and 8–11 (4 cores / 8 threads) and the load tool, oha 1.17.0, to CPUs 4–7 and 12–15, so the two never competed for a core.
 
