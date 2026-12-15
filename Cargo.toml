@@ -1,0 +1,28 @@
+[package]
+name = "rustwebserver"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.89"
+
+[[bin]]
+name = "rustwebserver"
+path = "main.rs"
+
+[dependencies]
+actix-web = { version = "4.23.1", default-features = false, features = ["macros"] }
+bytes = "1.12.2"
+arc-swap = "1.9.5"
+brotli = "9.1.5"
+flate2 = "1.1.11"
+httpdate = "1.0.4"
+mime_guess = { version = "2.0.5", default-features = false }
+percent-encoding = "2.3.2"
+libc = "0.2.191"
+socket2 = { version = "0.6.7", features = ["all"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
