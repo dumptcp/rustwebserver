@@ -12,7 +12,7 @@ path = "main.rs"
 actix-web = { version = "4.23.1", default-features = false, features = ["macros"] }
 bytes = "1.12.2"
 arc-swap = "1.9.5"
-brotli = "9.1.5"
+brotli = "9.1.6"
 flate2 = "1.1.11"
 httpdate = "1.0.4"
 mime_guess = { version = "2.0.5", default-features = false }
