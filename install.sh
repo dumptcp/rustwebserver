@@ -88,14 +88,69 @@ build() {
 [ "$(id -u)" -eq 0 ] || die "this needs root: put sudo in front of sh"
 have curl || have wget || die "install curl, then run this again"
 
+# Prints "stopped" only when systemd clearly says the server is stopped:
+# inactive or failed, with no process left. A unit that was never installed
+# also says inactive. Prints "running" while it runs, starts or stops, and
+# "unknown" when systemd cannot be asked.
+state() {
+    a=$(systemctl show -p ActiveState --value "$NAME" 2>/dev/null) || a=
+    pid=$(systemctl show -p MainPID --value "$NAME" 2>/dev/null) || pid=
+    case "$pid" in
+        '' | *[!0-9]*) echo unknown; return ;;
+    esac
+    case "$a" in
+        inactive | failed)
+            if [ "$pid" -gt 0 ] && kill -0 "$pid" 2>/dev/null; then
+                echo running
+            else
+                echo stopped
+            fi ;;
+        active | activating | reloading | deactivating) echo running ;;
+        *) echo unknown ;;
+    esac
+}
+
+# Waits a few seconds while the server is still stopping.
+wait_stopped() {
+    tries=0
+    while [ "$(state)" = running ] && [ "$tries" -lt 5 ]; do
+        sleep 1
+        tries=$((tries + 1))
+    done
+}
+
 if [ "${1:-}" = uninstall ]; then
     if [ -d /run/systemd/system ]; then
-        systemctl disable --now "$NAME" 2>/dev/null || true
+        # Stop and disable the service first. If it does not stop, keep its
+        # files, so it can still be stopped with systemctl.
+        err=$(systemctl disable --now "$NAME" 2>&1) || true
+        wait_stopped
+        if [ "$(state)" = running ]; then
+            systemctl stop "$NAME" >/dev/null 2>&1 || true
+            wait_stopped
+        fi
+        st=$(state)
+        if [ "$st" != stopped ]; then
+            [ -z "$err" ] || printf '%s\n' "$err" >&2
+            if [ "$st" = running ]; then
+                printf 'error: %s is still running, so it was not removed.\n' "$NAME" >&2
+            else
+                printf 'error: could not confirm that %s is stopped, so it was not removed.\n' "$NAME" >&2
+            fi
+            printf 'Stop it with: sudo systemctl stop %s\n' "$NAME" >&2
+            printf 'Then run the uninstall again.\n' >&2
+            exit 1
+        fi
     fi
     rm -f "$UNIT" "$BIN"
     [ ! -d /run/systemd/system ] || systemctl daemon-reload
     say "Removed $NAME. Your website folder was left as it is."
     exit 0
+fi
+
+# Outside a copy of the repository, the source is downloaded as a tar file.
+if ! in_repository && ! have tar; then
+    die "install tar (on Ubuntu: sudo apt install -y tar), then run this again"
 fi
 
 # /var/tmp is on disk. /tmp is often memory, and too small for a build.
